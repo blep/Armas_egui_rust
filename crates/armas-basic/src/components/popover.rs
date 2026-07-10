@@ -259,7 +259,7 @@ impl Popover {
             return self.position;
         }
 
-        let screen_rect = ctx.available_rect();
+        let screen_rect = ctx.input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1920.0, 1080.0))));
         let space_above = anchor_rect.top() - screen_rect.top();
         let space_below = screen_rect.bottom() - anchor_rect.bottom();
         let space_left = anchor_rect.left() - screen_rect.left();

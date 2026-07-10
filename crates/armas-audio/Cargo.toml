@@ -12,11 +12,12 @@ keywords = ["egui", "ui", "audio", "daw", "components"]
 categories = ["gui", "multimedia::audio"]
 
 [dependencies]
-egui = "0.33"
+egui = "0.35"
+serde = { version = "1.0", features = ["derive"] }
 armas-basic = { version = "0.2.0", path = "../armas-basic" }
 
 [dev-dependencies]
-egui_kittest = { version = "0.33", features = ["wgpu", "snapshot"] }
+egui_kittest = { version = "0.35", features = ["wgpu", "snapshot"] }
 
 [lints]
 workspace = true

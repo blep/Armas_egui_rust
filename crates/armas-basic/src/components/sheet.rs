@@ -193,7 +193,7 @@ impl Sheet {
         }
 
         #[allow(deprecated)]
-        let screen_rect = ctx.screen_rect(); // Full viewport for overlay
+        let screen_rect = ctx.input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1920.0, 1080.0)))); // Full viewport for overlay
 
         // Calculate sheet dimensions
         let is_horizontal = matches!(self.side, SheetSide::Left | SheetSide::Right);

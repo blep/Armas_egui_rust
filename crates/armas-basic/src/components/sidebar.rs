@@ -330,6 +330,18 @@ pub struct SidebarResponse {
 ///         sidebar.item("Messages", "Messages").badge("5");
 ///     })
 /// ```
+///
+/// # Custom Content Example
+///
+/// ```ignore
+/// Sidebar::new()
+///     .expanded_width(300.0)
+///     .content(|ui| {
+///         ui.heading("My Custom Panel");
+///         ui.label("Content here");
+///     })
+///     .show(ui, |_| {});
+/// ```
 pub struct Sidebar<'a> {
     /// External state for controlled mode
     external_state: Option<&'a mut SidebarState>,
@@ -345,6 +357,10 @@ pub struct Sidebar<'a> {
     show_icons: bool,
     /// Visual variant
     variant: SidebarVariant,
+    /// Optional custom content rendered after items
+    custom_content: Option<Box<dyn FnOnce(&mut Ui) + 'a>>,
+    /// Optional title shown next to the fold toggle when expanded
+    title: Option<&'a str>,
 }
 
 /// Pre-computed layout values shared across sidebar rendering helpers.
@@ -394,7 +410,7 @@ impl SidebarLayout {
 impl<'a> Sidebar<'a> {
     /// Create a new sidebar with shadcn defaults
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             external_state: None,
             initial_open: true,
@@ -403,6 +419,8 @@ impl<'a> Sidebar<'a> {
             collapsible: CollapsibleMode::Icon,
             show_icons: true,
             variant: SidebarVariant::Sidebar,
+            custom_content: None,
+            title: None,
         }
     }
 
@@ -457,6 +475,24 @@ impl<'a> Sidebar<'a> {
         self
     }
 
+    /// Set custom content rendered after sidebar items.
+    ///
+    /// This allows using the sidebar as a container for arbitrary content while
+    /// retaining the animated collapse/expand, fold button, and themed background.
+    /// Pass an empty closure `|_| {}` for the items callback when using this mode.
+    #[must_use]
+    pub fn content(mut self, content: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.custom_content = Some(Box::new(content));
+        self
+    }
+
+    /// Set a title shown next to the fold toggle button when the sidebar is expanded.
+    #[must_use]
+    pub const fn title(mut self, title: &'a str) -> Self {
+        self.title = Some(title);
+        self
+    }
+
     /// Show the sidebar
     pub fn show<R>(
         mut self,
@@ -499,6 +535,16 @@ impl<'a> Sidebar<'a> {
             .as_deref_mut()
             .map_or(&mut internal_state, |ext| ext);
 
+        // Sync spring target with the builder's expanded/collapsed width so that
+        // externally‑stored SidebarState (which initialises with SIDEBAR_WIDTH)
+        // correctly matches the configured width.
+        let desired = if state.open {
+            expanded_width
+        } else {
+            collapsed_width
+        };
+        state.width_spring.set_target(desired);
+
         // Update spring animation
         state.width_spring.update(dt);
 
@@ -536,26 +582,39 @@ impl<'a> Sidebar<'a> {
             Vec2::new(outer_width, ui.available_height()),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                ui.set_width(outer_width);
-
                 let content_width = current_width;
 
                 // Compute layout (needed for icon positions and expansion ratio)
-                let placeholder_rect =
-                    Rect::from_min_size(ui.cursor().min, Vec2::new(content_width, 0.0));
+                let child_rect = ui.max_rect();
+                let content_rect = if floating_padding > 0.0 {
+                    child_rect.shrink(floating_padding)
+                } else {
+                    child_rect
+                };
                 let layout = SidebarLayout::compute(
                     content_width,
                     collapsed_width,
                     expanded_width,
-                    placeholder_rect,
+                    content_rect,
                 );
+
+                // Paint background FIRST so items render on top
+                let bg_rect = child_rect;
+                render_background(ui, &theme, self.variant, bg_rect, &layout);
 
                 // Top padding
                 ui.add_space(GROUP_PADDING + floating_padding);
 
                 // Draw toggle button if collapsible
                 if self.collapsible != CollapsibleMode::None {
-                    render_toggle_button_inline(ui, &theme, &layout, state, floating_padding);
+                    render_toggle_button_inline(
+                        ui,
+                        &theme,
+                        &layout,
+                        state,
+                        floating_padding,
+                        self.title,
+                    );
                 }
 
                 // Draw all items via per-item allocation
@@ -569,27 +628,30 @@ impl<'a> Sidebar<'a> {
                     floating_padding,
                 );
 
+                // Draw custom content (if any) after items
+                // Gate behind expansion_ratio > 0.3 to mirror the label‑fade
+                // behaviour of regular sidebar items — avoids negative‑size panics
+                // from deeply nested widgets during collapse animation.
+                if let Some(content) = self.custom_content.take() {
+                    let avail_width = layout.content_width;
+                    if avail_width > ITEM_PADDING * 2.0 && layout.expansion_ratio > 0.3 {
+                        ui.add_space(ITEM_GAP);
+                        let indent = ITEM_PADDING as i8;
+                        let inner_w = (avail_width - f32::from(indent) * 2.0).max(0.0);
+                        let inner_h = ui.available_height();
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(indent, 0i8))
+                            .show(ui, |ui| {
+                                ui.allocate_ui(Vec2::new(inner_w, inner_h), |ui| {
+                                    content(ui);
+                                });
+                            });
+                    }
+                }
+
                 ui.add_space(GROUP_PADDING + floating_padding);
             },
         );
-
-        let rect = outer_response.response.rect;
-
-        // Draw sidebar background behind all items
-        if ui.is_rect_visible(rect) {
-            let content_rect = if floating_padding > 0.0 {
-                rect.shrink(floating_padding)
-            } else {
-                rect
-            };
-            let layout = SidebarLayout::compute(
-                current_width,
-                collapsed_width,
-                expanded_width,
-                content_rect,
-            );
-            render_background(ui, &theme, self.variant, rect, &layout);
-        }
 
         // Request repaint if animating
         if state.is_animating() {
@@ -664,12 +726,14 @@ fn render_background(
 }
 
 /// Render the collapse/expand toggle button using egui's cursor-based layout.
+/// Optionally renders a title string to the right of the icon when expanded.
 fn render_toggle_button_inline(
     ui: &mut Ui,
     theme: &crate::Theme,
     layout: &SidebarLayout,
     state: &mut SidebarState,
     h_pad: f32,
+    title: Option<&str>,
 ) {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(layout.content_width - ITEM_PADDING * 2.0, ITEM_HEIGHT),
@@ -688,17 +752,41 @@ fn render_toggle_button_inline(
         if response.hovered() {
             painter.rect_filled(rect, CORNER_RADIUS, theme.sidebar_accent());
         }
+
+        let text_color = if response.hovered() {
+            theme.sidebar_accent_foreground()
+        } else {
+            theme.sidebar_foreground()
+        };
+
         painter.text(
             Pos2::new(icon_x, rect.center().y),
             egui::Align2::CENTER_CENTER,
             "☰",
             egui::FontId::proportional(ICON_SIZE),
-            if response.hovered() {
-                theme.sidebar_accent_foreground()
-            } else {
-                theme.sidebar_foreground()
-            },
+            text_color,
         );
+
+        // Title to the right of the icon, fading in alongside the sidebar label style
+        if let Some(title) = title {
+            if layout.expansion_ratio > 0.4 {
+                let label_opacity = ((layout.expansion_ratio - 0.4) / 0.6).clamp(0.0, 1.0);
+                let label_color = Color32::from_rgba_unmultiplied(
+                    text_color.r(),
+                    text_color.g(),
+                    text_color.b(),
+                    (f32::from(text_color.a()) * label_opacity) as u8,
+                );
+                let label_x = icon_x + ICON_SIZE / 2.0 + 6.0;
+                painter.text(
+                    Pos2::new(label_x, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    title,
+                    egui::FontId::proportional(14.0),
+                    label_color,
+                );
+            }
+        }
     }
 }
 

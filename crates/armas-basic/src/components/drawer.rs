@@ -179,7 +179,7 @@ impl Drawer {
         }
 
         #[allow(deprecated)]
-        let screen_rect = ctx.screen_rect();
+        let screen_rect = ctx.input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1920.0, 1080.0))));
 
         // Get or initialize drag state
         let drag_state_id = self.id.with("drag_state");
